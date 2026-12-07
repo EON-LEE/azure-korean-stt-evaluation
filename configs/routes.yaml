@@ -53,7 +53,9 @@ routes:
     concurrency: 2
     rpm: 8                         # 429s at full speed on the shared 10K TPM deployment (2026-12-07)
 
-  # ---------------- streaming track: 1x real time, 20 ms chunks, then 1.5 s silence ----------------
+  # ---------------- streaming track: 1x real time, 20 ms chunks, then silence ----------------
+  # Speech SDK routes get 1.5 s of silence. Routes without server VAD get commit_after_silence_s of silence,
+  # then a client commit and no more audio.
   s.azure:
     track: stream
     baseline: true
@@ -87,7 +89,8 @@ routes:
       transcription: {model: "${KSTT_MAI_STREAM_DEPLOYMENT}", language: ko}
       turn_detection: null
       noise_reduction: null
-    endpointing: client commit at clip end
+    endpointing: client commit after 0.5 s silence
+    commit_after_silence_s: 0.5    # like a client VAD with a 500 ms silence timeout
     concurrency: 2
     rpm: 8                         # deployment capacity 9 requests/min; drop if a session is not one request
 
@@ -103,6 +106,7 @@ routes:
     input:
       transcription: {model: "${KSTT_AOAI_GPT_LIVE_DEPLOYMENT}", languages: [ko]}
       turn_detection: null
-    endpointing: client commit at clip end
+    endpointing: client commit after 0.5 s silence
+    commit_after_silence_s: 0.5    # like a client VAD with a 500 ms silence timeout
     concurrency: 2
     rpm: 9                         # deployment capacity 10 requests/min

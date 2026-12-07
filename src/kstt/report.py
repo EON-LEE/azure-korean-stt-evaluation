@@ -10,12 +10,13 @@ from . import data
 from .run import load_routes
 from .score import bootstrap_ci, corpus_rate, edit_distance, normalize, paired_bootstrap, percentile
 
-FIELDS = ("at", "request_s", "connect_s", "first_partial_s", "final_s", "partials")
+FIELDS = ("at", "request_s", "connect_s", "first_partial_s", "final_s", "partials", "commit_s",
+          "final_after_commit_s")
 LATENCY = {"batch": [("request_s", 50), ("request_s", 90)],
            "stream": [("connect_s", 50), ("first_partial_s", 50), ("first_partial_s", 90),
                       ("final_s", 50), ("final_s", 90), ("partials", 50)]}
 TRACKS = {"batch": "Batch track (file in, text out)",
-          "stream": "Streaming track (1x real time, 20 ms chunks, then 1.5 s of silence)"}
+          "stream": "Streaming track (1x real time, 20 ms chunks, then silence)"}
 SPLITS = ("all", "eval_clean", "eval_other")
 
 
@@ -93,6 +94,17 @@ def latency_table(rows: list[dict], names: list[str], track: str) -> list[str]:
     return out
 
 
+def endpointing(route: dict, rows: list[dict]) -> str:
+    """The routes.yaml label. For commit routes, rows without commit_s come from the old protocol (commit right
+    after the clip, run `main`), so the label follows the rows and flags a run that mixes both."""
+    label = route.get("endpointing", "-")
+    rs = [r for r in rows if r["route"] == route["name"] and r["status"] != "failed"]
+    old = sum(r["commit_s"] is None for r in rs)
+    if "commit_after_silence_s" not in route or not old:
+        return label
+    return "client commit at clip end" if old == len(rs) else f"MIXED: {old} of {len(rs)} rows committed at clip end"
+
+
 def header(run_id: str, manifest: list[dict], rows: list[dict], routes: dict[str, dict]) -> list[str]:
     scored = {r["id"] for r in rows}
     used = [u for u in manifest if u["id"] in scored]  # the utterances in the tables, not the whole manifest
@@ -109,15 +121,17 @@ def header(run_id: str, manifest: list[dict], rows: list[dict], routes: dict[str
         "utterances count as empty output. 95% CI: utterance bootstrap. Δ: paired bootstrap against the track "
         "baseline on the same utterances (negative = fewer errors).",
         "- Streaming: connect_s = setup before the first audio chunk; first_partial_s = first text event - first "
-        "audio chunk; final_s = last final text - last clip chunk sent. 'client commit at clip end' routes have "
-        "no server VAD; the client commits right after the clip. Routes are not ranked across tracks.", "",
+        "audio chunk; final_s = last final text - last clip chunk sent. Service endpointing routes get 1.5 s of "
+        "silence after the clip. 'client commit after 0.5 s silence' routes have no server VAD; the client sends "
+        "0.5 s of silence, commits, and sends no more audio ('client commit at clip end': the older protocol, "
+        "commit right after the clip). Routes are not ranked across tracks.", "",
         "## Routes", "",
         "| Route | Track | Model | API | Region | Endpointing |",
         "|---|---|---|---|---|---|",
     ]
     for name, r in routes.items():
         lines.append(f"| {name} | {r['track']} | {r.get('model', '')} | {r.get('api', '')} | {r.get('region', '')} | "
-                     f"{r.get('endpointing', '-')} |")
+                     f"{endpointing(r, rows)} |")
     return lines
 
 

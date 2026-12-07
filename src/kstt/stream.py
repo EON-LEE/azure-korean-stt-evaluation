@@ -1,13 +1,16 @@
 """Streaming adapters. One session per utterance.
 
-Protocol: after the session is ready, the clip is sent at 1x real time in 20 ms chunks, then 1.5 s of
-silence. Speech SDK routes rely on service endpointing. WebSocket routes have no server VAD, so the
-client commits right after the last clip chunk ("client commit at clip end").
+Protocol: after the session is ready, the clip is sent at 1x real time in 20 ms chunks, then silence.
+Speech SDK routes get 1.5 s of silence and rely on service endpointing. WebSocket routes have no server
+VAD: they get `commit_after_silence_s` of silence (route param), then the client commits and sends no
+more audio (a client VAD with that silence timeout).
 
 Each adapter returns {"text", "connect_s", "first_partial_s", "final_s", "partials", "raw": {"events"}}:
   connect_s        everything before the first audio chunk (connection and session setup)
   first_partial_s  first event with text - first audio chunk sent
   final_s          last final text - last clip chunk sent
+WebSocket routes also return commit_s (commit sent - last clip chunk sent) and final_after_commit_s
+(`completed` event - commit sent).
 Event times in raw are seconds relative to the first audio chunk.
 """
 
@@ -32,10 +35,10 @@ class ServiceError(RuntimeError):
     """An error reported by the service inside a session. The runner retries it."""
 
 
-def chunks(pcm: bytes, rate: int) -> tuple[list[bytes], int]:
-    """The clip in 20 ms chunks, then SILENCE_S of silence in 20 ms chunks; also the number of clip chunks."""
+def chunks(pcm: bytes, rate: int, silence_s: float = SILENCE_S) -> tuple[list[bytes], int]:
+    """The clip in 20 ms chunks, then silence_s of silence in 20 ms chunks; also the number of clip chunks."""
     step = rate * 2 * CHUNK_MS // 1000
-    silence = bytes(int(rate * SILENCE_S) * 2)
+    silence = bytes(int(rate * silence_s) * 2)
     clip = [pcm[i:i + step] for i in range(0, len(pcm), step)]
     return clip + [silence[i:i + step] for i in range(0, len(silence), step)], len(clip)
 
@@ -166,12 +169,14 @@ async def _expect(ws, kind: str, events: list[dict]) -> None:
 
 
 async def realtime(route: dict, utt: dict, client=None) -> dict:
-    """Realtime transcription session over WebSocket: session.update, append chunks, one commit at clip end.
+    """Realtime transcription session over WebSocket: session.update, append the clip and
+    commit_after_silence_s of silence, then one commit and no more audio.
     The final text is the first `...completed` event (one commit, no server VAD)."""
     from websockets.asyncio.client import connect
 
     rate = int(route["rate"])
-    parts, n_clip = chunks(await asyncio.to_thread(read_pcm16, utt["wav"], rate), rate)
+    silence_s = float(route.get("commit_after_silence_s", 0))
+    parts, n_clip = chunks(await asyncio.to_thread(read_pcm16, utt["wav"], rate), rate, silence_s)
     url = "wss://" + route["endpoint"].split("://", 1)[-1].rstrip("/") + route["path"]
     headers = await asyncio.to_thread(bearer)
     update = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
@@ -187,7 +192,7 @@ async def realtime(route: dict, utt: dict, client=None) -> dict:
                 events.append(ev)
                 kind = ev.get("type", "")
                 if final.done():
-                    continue  # events after the final come from the trailing silence
+                    continue  # kept in raw only
                 if kind == PFX + "completed":
                     final.set_result(ev)
                 elif kind in ("error", PFX + "failed"):
@@ -215,10 +220,12 @@ async def realtime(route: dict, utt: dict, client=None) -> dict:
                                           "audio": base64.b64encode(part).decode()}))
                 if i == n_clip - 1:
                     t_end = now()
-                    await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+            t_commit = now()
+            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
             done_ev = await asyncio.wait_for(final, TIMEOUT_S)
         finally:
             task.cancel()
+    timing = {"commit_s": round(t_commit - t_end, 4), "final_after_commit_s": round(done_ev["t"] - t_commit, 4)}
     partial_types = (PFX + "delta", PFX + "intermediate")
-    return _summary(done_ev.get("transcript") or "", events, t_start, t0, t_end,
-                    lambda e: e.get("type") in partial_types, lambda e: e is done_ev, _ws_text)
+    return {**_summary(done_ev.get("transcript") or "", events, t_start, t0, t_end,
+                       lambda e: e.get("type") in partial_types, lambda e: e is done_ev, _ws_text), **timing}

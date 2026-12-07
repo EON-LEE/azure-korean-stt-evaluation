@@ -44,10 +44,10 @@ Azure 음성 인식 모델들이 한국어 대화체 음성에서 얼마나 정�
 
 스트리밍 트랙:
 - 발화마다 세션 하나를 연다. 연결과 세션 설정 시간(connect_s)은 따로 기록하고 지연에서 뺀다.
-- 클립을 20 ms 조각으로 1배속 전송하고 이어서 1.5초 무음을 보낸다.
-- SDK 경로(s.azure, s.llm-speech)는 서비스 끝점 검출(service endpointing)로 스스로 확정한다. 가설은 확정 구간 텍스트를 이어 붙인 것이다.
-- 서버 VAD가 없는 경로(s.mai-streaming, s.gpt-live)는 마지막 클립 조각 직후(무음 전) 클라이언트가 commit한다. 보고서에는 "client commit at clip end"로 표시한다. 확정 텍스트는 commit 뒤 첫 `completed` 이벤트의 `transcript`이다.
-- 발화마다 first_partial_s(첫 텍스트 이벤트 − 첫 오디오 조각 전송), final_s(마지막 확정 텍스트 도착 − 마지막 클립 조각 전송), 부분 결과 수를 기록하고 p50/p90을 보고한다.
+- 클립을 20 ms 조각으로 1배속 전송하고 이어서 무음을 같은 방식으로 보낸다.
+- SDK 경로(s.azure, s.llm-speech)는 1.5초 무음을 받고 서비스 끝점 검출(service endpointing, 기본 약 500 ms 무음)로 스스로 확정한다. 가설은 확정 구간 텍스트를 이어 붙인 것이다.
+- 서버 VAD가 없는 경로(s.mai-streaming, s.gpt-live)는 클립 뒤 0.5초 무음(`commit_after_silence_s`)을 보낸 다음 클라이언트가 commit하고 더는 오디오를 보내지 않는다. 무음 제한 500 ms인 클라이언트 VAD를 흉내 낸 것이고 보고서에는 "client commit after 0.5 s silence"로 표시한다. 확정 텍스트는 commit 뒤 첫 `completed` 이벤트의 `transcript`이다.
+- 발화마다 first_partial_s(첫 텍스트 이벤트 − 첫 오디오 조각 전송), final_s(마지막 확정 텍스트 도착 − 마지막 클립 조각 전송), 부분 결과 수를 기록하고 p50/p90을 보고한다. commit 경로는 commit_s(commit 전송 − 마지막 클립 조각 전송, 약 0.5초)와 final_after_commit_s(`completed` 도착 − commit 전송)도 기록한다.
 - 동시성은 경로당 4 세션이다. MAI와 gpt-live는 배포 용량(분당 9~10 요청)에 맞춰 2 세션, 분당 8~9 세션 시작으로 제한한다.
 
 공통:
@@ -88,7 +88,13 @@ uv run kstt report                                          # reports/main/repor
 - 참조는 정제된 구어체 텍스트(간투사, "같애" 같은 구어형, 아라비아 숫자 포함)이다. 모델 출력 스타일과 다른 부분이 오류로 잡혀 모든 경로의 sCER이 부풀려진다. 절대값보다 같은 트랙 안의 차이를 본다.
 - 숫자 표기(아라비아 숫자와 한글 수사)는 정규화하지 않는다. 숫자가 있는 발화에서는 표기 차이가 오류가 된다.
 - 지연에는 각 리전까지의 네트워크 거리가 들어간다. 기준 경로는 koreacentral이고 나머지는 eastus나 eastus2이다. connect_s로 거리 차이를 가늠한다.
-- 확정 방식이 다르다. SDK 경로는 서비스가 무음을 보고 확정하고, commit 경로는 클립 끝에서 클라이언트가 확정을 요청한다. 그래서 final_s는 commit 경로가 무음 대기만큼 유리할 수 있다.
+- 확정 방식이 다르다. SDK 경로는 서비스가 무음을 보고 확정하고, commit 경로는 0.5초 무음 뒤 클라이언트가 확정을 요청한다. 두 방식 모두 final_s에 무음 대기가 들어가지만 서비스 끝점 검출 시간과 0.5초가 정확히 같지는 않다.
+- run `main`의 commit 경로는 클립 끝에서 바로 commit했다. KsponSpeech 클립은 끝이 바짝 잘려 있어(79%가 뒤 무음 0.1초 미만) 마지막 어절을 잃는 일이 많았다(끝 삭제 MAI 0.72 pp, gpt-live 0.67 pp, SDK 경로 0.31 pp). 그래서 commit 전에 0.5초 무음을 넣도록 바꿨다.
+- run `fixprobe`(새 방식, main과 같은 앞 160 발화) 결과: MAI는 끝 삭제가 0.93 → 0.38 pp(짝지은 부트스트랩 p<0.001)로 줄어 s.azure 수준이 되었고 sCER은 7.24 → 6.82%(유의하지 않음)였다. gpt-live는 끝 삭제 0.69 → 0.75 pp, sCER 8.57 → 8.30%로 차이가 없었다. 두 경로 모두 실패, 재시도, 무음 구간 환각이 없었다. 보고서는 commit_s가 없는 commit 경로 행을 "client commit at clip end"로 표시하고, 한 run에 두 방식이 섞이면 MIXED로 표시한다. 옛 방식 결과는 `runs/full/_old-clip-commit/`에 따로 두었다.
+- gpt-live의 끝 손실은 commit 시점 문제가 아니다. 긴 클립에서 클립이 끝나기 몇 초 전에 텍스트를 멈추는 경우가 있다(E01937, 7.98초 클립에서 끝 약 3초를 두 방식 모두 잃음).
+- 새 방식에서 final_s에는 0.5초 무음 대기가 들어간다. gpt-live는 commit 뒤 `completed`까지 p50 0.59초가 더 걸려 final_s p50이 1.10초로 s.azure(0.69초)보다 길다. MAI는 commit 뒤 p50 0.24초이다.
+- 배경 음성이 들리는 클립에서 MAI가 무음 구간 동안 배경 음성 텍스트를 결과에 넣을 수 있다(E00244: 짧은 맞장구 발화 앞에 배경 화자의 문장이 붙었다. s.azure와 b.mai25도 같은 배경 음성을 일부 받아 적었다). 드물다(main의 MAI 2,000 세션에서 부분 결과가 확정 결과보다 6자 이상 길었던 경우가 4건).
+- MAI와 gpt-live는 분당 8~9 세션이라 6,000 발화에 각각 약 12.5시간, 11시간이 걸린다. MAI-Transcribe-2-Streaming은 폐기 예정일(2026-12-04)이 지났으므로 실행 중에 멈출 수 있다.
 - s.llm-speech는 언어를 한국어로 고정할 수 없다(개방형 감지). 짧은 발화가 다른 언어로 감지될 수 있으므로 감지 언어를 이벤트에 저장한다. 문서에 따르면 짧은 발화에서는 표준 결과와 같을 수 있다.
 - LLM Speech는 서비스가 버전을 자동으로 바꾸고 MAI-Transcribe-2.5는 preview이다. 결과 줄마다 실행 시각(at)을 남긴다.
 - probe-1(2026-12-07) 결과: AOAI v1 전사 경로는 404 DeploymentNotFound라 deployments 경로를 쓴다. MAI-2.5는 `profanityFilterMode`를 받았고, 개방형 언어 감지는 Entra 토큰으로 동작해 5발화 모두 ko-KR로 감지했다. MAI 스트리밍은 WebSocket으로 동작하고 gpt-live는 `languages`를 받았다.

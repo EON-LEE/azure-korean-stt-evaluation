@@ -47,3 +47,12 @@ def test_run_resume_report(tmp_path, monkeypatch):
     assert len(rows) == 12
     failed = next(r for r in rows if r["route"] == "b.other" and r["id"] == "u3")
     assert failed["status"] == "failed" and failed["scer_edits"] == failed["scer_chars"] == "10"
+
+
+def test_commit_route_label_follows_rows():
+    route = {"name": "s.c", "endpointing": "client commit after 0.5 s silence", "commit_after_silence_s": 0.5}
+    new = {"route": "s.c", "status": "ok", "commit_s": 0.5}
+    old = {"route": "s.c", "status": "ok", "commit_s": None}  # run `main`: commit at clip end
+    assert report.endpointing(route, [new]) == route["endpointing"]
+    assert report.endpointing(route, [old]) == "client commit at clip end"
+    assert report.endpointing(route, [new, old]).startswith("MIXED: 1 of 2")
