@@ -89,13 +89,13 @@ def download(client: httpx.Client, repo: str, rev: str, cache: Path) -> list[Pat
     return paths
 
 
-def prepare_split(split: str, files: list[Path], data_dir: Path) -> list[dict]:
+def prepare_split(split: str, files: list[Path], data_dir: Path, per_split: int = PER_SPLIT) -> list[dict]:
     refs = {}
     for path in files:
         table = pq.read_table(path, columns=["original_audio_path", "text"])
         refs |= {utt_id_of(o): t.strip()
                  for o, t in zip(table["original_audio_path"].to_pylist(), table["text"].to_pylist())}
-    picked = sorted(refs, key=sample_key)[:PER_SPLIT]
+    picked = sorted(refs, key=sample_key)[:per_split]
     wanted = set(picked)
     print(f"{split}: {len(refs)} rows, sampling {len(picked)}")
 
@@ -114,12 +114,13 @@ def prepare_split(split: str, files: list[Path], data_dir: Path) -> list[dict]:
     return [entries[u] for u in picked]
 
 
-def prepare(data_dir: Path = Path("data")) -> Path:
+def prepare(data_dir: Path = Path("data"), per_split: int = PER_SPLIT) -> Path:
     with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(60, read=300)) as client:
-        splits = [prepare_split(split, download(client, repo, rev, data_dir / "hf"), data_dir)
+        splits = [prepare_split(split, download(client, repo, rev, data_dir / "hf"), data_dir, per_split)
                   for split, (repo, rev) in SOURCES.items()]
     entries = [e for pair in zip(*splits) for e in pair]  # alternate the splits
-    manifest = data_dir / "manifest.jsonl"
+    # The default sample keeps the original name; larger samples are supersets (same seed order).
+    manifest = data_dir / ("manifest.jsonl" if per_split == PER_SPLIT else f"manifest-{per_split}.jsonl")
     with open(manifest, "w", encoding="utf-8", newline="\n") as f:
         for e in entries:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
