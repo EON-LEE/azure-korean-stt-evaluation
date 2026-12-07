@@ -1,0 +1,101 @@
+# KSTT 간단한 실험 계획
+
+2026-12-07 기준. 운영 시스템이 아니라 한 번 돌려 보는 실험이다. 코드와 절차는 작게 유지한다.
+
+## 1. 목표
+
+Azure 음성 인식 모델들이 한국어 대화체 음성에서 얼마나 정확하고 빠른지 비교한다.
+배치(파일 입력)와 스트리밍(실시간 입력)은 프로토콜이 다르므로 두 트랙으로 나누어 각 트랙의 기준 경로와만 비교한다.
+트랙끼리는 순위를 매기지 않는다.
+
+## 2. 데이터와 표본
+
+- 출처: Hugging Face의 KsponSpeech 사본 `Kyudan/KsponSpeech-eval-clean`(리비전 65ac2ed2)과 `Kyudan/KsponSpeech_eval_other`(리비전 6e6ec517)이다. 각각 3,000행 parquet이고 오디오 바이트, `text`, `original_audio_path`가 들어 있다.
+- 표본: 분할마다 sha256("kstt-lean-1" + 발화 ID)가 가장 작은 1,000개를 고른다. 합계 2,000개이고 같은 시드면 항상 같은 표본이 나온다. 읽기 음성 세트는 쓰지 않는다.
+- 크기: 2,000 발화, 약 2.1시간.
+- 오디오: 16 kHz 모노 PCM16 WAV로 디코딩해 `data/audio/<split>/<id>.wav`에 둔다. gpt-live는 24 kHz만 받으므로 전송 직전에 24 kHz로 리샘플한다.
+- 참조: HF `text` 필드(문장부호가 있는 정제된 구어체 한국어)를 그대로 쓴다. KsponSpeech 원본 전사 기호가 아니다.
+- 매니페스트: `data/manifest.jsonl`(id, split, wav, duration_s, ref). 두 분할을 번갈아 적으므로 `--limit N`은 양쪽에서 고르게 뽑힌다.
+
+## 3. 경로 (8개, 2개 트랙)
+
+| 경로 | 트랙 | 모델 | API | 리전 |
+|---|---|---|---|---|
+| b.azure | 배치 기준 | Azure Speech 기본 모델 | fast transcription 2025-10-15, locales ko-KR | koreacentral |
+| b.llm-speech | 배치 | LLM Speech (서비스가 버전 관리) | fast transcription, enhancedMode task=transcribe | eastus |
+| b.mai25 | 배치 | MAI-Transcribe-2.5 (preview) | fast transcription, enhancedMode model, locales ko | eastus |
+| b.gpt-transcribe | 배치 | gpt-transcribe 2026-07-28 | AOAI `/openai/deployments/<배포>/audio/transcriptions?api-version=2025-04-01-preview`, language=ko | eastus2 |
+| s.azure | 스트리밍 기준 | Azure Speech 실시간 기본 모델 | Speech SDK 1.53.1 연속 인식, ko-KR | koreacentral |
+| s.llm-speech | 스트리밍 | LLM Speech 스트리밍 (다국어 post-stream refinement) | Speech SDK, PostRefinement + 개방형 언어 감지 | eastus |
+| s.mai-streaming | 스트리밍 | MAI-Transcribe-2-Streaming 2026-08-06 | WebSocket `/mai/v1/realtime` | eastus2 |
+| s.gpt-live | 스트리밍 | gpt-live-transcribe 2026-07-28 | AOAI realtime transcription 세션 | eastus2 |
+
+- 모든 경로는 Entra ID 토큰(az login)으로 인증한다. 세 계정 모두 키 인증이 꺼져 있다.
+- fast transcription 세 경로는 `profanityFilterMode: None`을 보낸다. 기본값 Masked는 욕설을 `***`로 바꿔서 삭제 오류가 된다.
+- gpt-transcribe와 gpt-live-transcribe 배포는 구독 전체 할당량이 차서 rg-kstt-eval에 만들지 못했다. 예전 하네스가 만든 기존 배포(eastus2, rg-kstt-eval 밖)를 호출만 한다.
+- MAI-Transcribe-2-Streaming은 폐기 일정표에 2026-12-04 폐기로 올라 있지만 probe-1(2026-12-07)에서 WebSocket 동작 확인. 실행 중에 안 되면 `routes.yaml`에서 지우고 주석에 이유와 날짜를 남긴다.
+- 경로 설정은 모두 `configs/routes.yaml`에 있다. 엔드포인트와 배포 이름은 `configs/endpoints.env`(git 제외)에서 읽는다.
+
+## 4. 프로토콜
+
+배치 트랙:
+- 발화마다 WAV 하나를 요청 하나로 보내고 요청 시간(request_s)을 기록한다.
+- 동시성은 경로당 4(gpt-transcribe는 2)이다.
+
+스트리밍 트랙:
+- 발화마다 세션 하나를 연다. 연결과 세션 설정 시간(connect_s)은 따로 기록하고 지연에서 뺀다.
+- 클립을 20 ms 조각으로 1배속 전송하고 이어서 1.5초 무음을 보낸다.
+- SDK 경로(s.azure, s.llm-speech)는 서비스 끝점 검출(service endpointing)로 스스로 확정한다. 가설은 확정 구간 텍스트를 이어 붙인 것이다.
+- 서버 VAD가 없는 경로(s.mai-streaming, s.gpt-live)는 마지막 클립 조각 직후(무음 전) 클라이언트가 commit한다. 보고서에는 "client commit at clip end"로 표시한다. 확정 텍스트는 commit 뒤 첫 `completed` 이벤트의 `transcript`이다.
+- 발화마다 first_partial_s(첫 텍스트 이벤트 − 첫 오디오 조각 전송), final_s(마지막 확정 텍스트 도착 − 마지막 클립 조각 전송), 부분 결과 수를 기록하고 p50/p90을 보고한다.
+- 동시성은 경로당 4 세션이다. MAI와 gpt-live는 배포 용량(분당 9~10 요청)에 맞춰 2 세션, 분당 8~9 세션 시작으로 제한한다.
+
+공통:
+- 408, 429, 5xx, 네트워크 오류, 세션 안의 서비스 오류는 2, 4, 8, 16초 간격으로 최대 5번 시도한다(Retry-After는 쓰지 않는다). 그 밖의 오류는 바로 실패로 기록한다.
+- 원응답과 이벤트 목록을 모두 `runs/<run_id>/<route>.jsonl`에 저장하므로 재채점에 새 호출이 필요 없다.
+- 다시 실행하면 끝난 발화(ok, empty)는 건너뛰고 실패한 발화만 다시 시도한다. 보고서는 발화마다 마지막 줄을 쓴다.
+
+## 5. 지표
+
+- sCER: NFC, 소문자화, 유니코드 P*/S* 문자 제거, 공백 전부 제거 후 문자 편집 거리를 구한다. 코퍼스 비율 = 편집 수 합 / 참조 문자 수 합이다.
+- sCER-L: 공백을 지우기 전에 참조와 가설 양쪽에서 단독 토큰 간투사 `어 음 아 으 흠`을 지운다. 문장부호는 공백으로 바꾸므로 "어,"도 간투사로 본다.
+- 실패한 발화는 빈 출력(전부 삭제)으로 세고 실패 수를 따로 보고한다.
+- 95% 신뢰구간은 발화 단위 부트스트랩(2,000회)으로 구한다.
+- 기준 대비 차이는 같은 발화에 대한 짝지은 부트스트랩으로 구한다(차이, 95% CI, 양측 p). 음수면 기준보다 오류가 적다.
+- 트랙별로 eval_clean, eval_other, 전체를 따로 보고한다.
+
+## 6. 실행 방법
+
+저장소 루트에서 실행한다.
+
+```
+uv sync
+uv run kstt data                                            # HF 다운로드, 표본 추출, WAV와 매니페스트 생성
+uv run kstt run --limit 4 --run-id probe                     # 경로별 프로브 4발화
+uv run kstt run                                             # 전체 실행 (run-id main, 이어서 실행 가능)
+uv run kstt report                                          # reports/main/report.md, per_utterance.csv
+```
+
+`--routes`는 쉼표로 구분한 이름이나 패턴(`b.*`, `s.azure`)을 받는다. 기본값은 전체다.
+
+## 7. 일부러 뺀 것
+
+읽기 음성 세트, 잡음이나 코덱 같은 스트레스 조건, 사람 검수, 예산 상한, 사전 등록, 감독자, 원장, 잠금 장치, 동등성 검정, 드리프트 패널, 플러그인 구조는 넣지 않는다.
+옛 모델(MAI-Transcribe-2/1.5, gpt-4o-*, whisper, diarize, Voice Live)과 gpt-realtime-whisper도 뺀다. 트랙 간 순위도 매기지 않는다.
+
+## 8. 알려진 한계
+
+- 참조는 정제된 구어체 텍스트(간투사, "같애" 같은 구어형, 아라비아 숫자 포함)이다. 모델 출력 스타일과 다른 부분이 오류로 잡혀 모든 경로의 sCER이 부풀려진다. 절대값보다 같은 트랙 안의 차이를 본다.
+- 숫자 표기(아라비아 숫자와 한글 수사)는 정규화하지 않는다. 숫자가 있는 발화에서는 표기 차이가 오류가 된다.
+- 지연에는 각 리전까지의 네트워크 거리가 들어간다. 기준 경로는 koreacentral이고 나머지는 eastus나 eastus2이다. connect_s로 거리 차이를 가늠한다.
+- 확정 방식이 다르다. SDK 경로는 서비스가 무음을 보고 확정하고, commit 경로는 클립 끝에서 클라이언트가 확정을 요청한다. 그래서 final_s는 commit 경로가 무음 대기만큼 유리할 수 있다.
+- s.llm-speech는 언어를 한국어로 고정할 수 없다(개방형 감지). 짧은 발화가 다른 언어로 감지될 수 있으므로 감지 언어를 이벤트에 저장한다. 문서에 따르면 짧은 발화에서는 표준 결과와 같을 수 있다.
+- LLM Speech는 서비스가 버전을 자동으로 바꾸고 MAI-Transcribe-2.5는 preview이다. 결과 줄마다 실행 시각(at)을 남긴다.
+- probe-1(2026-12-07) 결과: AOAI v1 전사 경로는 404 DeploymentNotFound라 deployments 경로를 쓴다. MAI-2.5는 `profanityFilterMode`를 받았고, 개방형 언어 감지는 Entra 토큰으로 동작해 5발화 모두 ko-KR로 감지했다. MAI 스트리밍은 WebSocket으로 동작하고 gpt-live는 `languages`를 받았다.
+- b.llm-speech는 probe-1과 probe-2(같은 앞 발화들)에서 b.azure와 전사가 같았다. 그래도 응답의 confidence가 0이고(문서상 LLM Speech는 항상 0) 단어 시각과 요청 시간(약 1.5초 대 0.35초)이 달라 enhancedMode는 적용된 것으로 본다. `locales`는 문서상 선택 항목이고 지정하면 품질이 나아질 수 있다.
+
+## 9. 결과
+
+- 2026-12-07 run `main`(2,000 발화) 요약: [docs/results/2026-12-07-main.md](../results/2026-12-07-main.md)
+- 배치는 MAI-Transcribe-2.5(sCER 6.24%, 기준 9.61%), 스트리밍은 MAI-Transcribe-2-Streaming(8.51%, 기준 9.47%)이 가장 정확했다. 배치 격차의 절반 이상은 전사 스타일 차이다.
+- 전체 표와 발화별 점수(`reports/main/`)는 참조 문장이 들어 있어 git에서 제외했다. `uv run kstt report`로 다시 만든다.

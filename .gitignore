@@ -1,0 +1,8 @@
+configs/endpoints.env
+data/
+runs/
+reports/
+.venv/
+__pycache__/
+.pytest_cache/
+uv.lock
