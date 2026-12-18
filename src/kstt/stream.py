@@ -61,7 +61,7 @@ def _summary(text: str, events: list[dict], t_start: float, t0: float, t_end: fl
             "raw": {"events": events}}
 
 
-# ---------------------------------------------------------------- Speech SDK (s.azure, s.llm-speech)
+# ---------------------------------------------------------------- Speech SDK (s.azure, s.llm-speech, s.azure-transcribe-streaming, s.mai-sdk)
 
 async def speech_sdk(route: dict, utt: dict, client=None) -> dict:
     return await asyncio.to_thread(_speech_sdk, route, utt["wav"])
@@ -72,6 +72,8 @@ def _speech_sdk(route: dict, wav: str) -> dict:
 
     parts, n_clip = chunks(read_pcm16(wav, 16000), 16000)
     cfg = sdk.SpeechConfig(token_credential=CachedCredential(), endpoint=route["endpoint"])
+    if route.get("sdk_model"):
+        cfg.model = route["sdk_model"]  # e.g. azure-transcribe-streaming (Speech SDK >= 1.52)
     extra = {}
     if route.get("post_refinement"):
         # LLM Speech streaming = multilingual post-stream refinement: open-range language detection, no locale.

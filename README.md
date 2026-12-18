@@ -1,8 +1,14 @@
 # azure-korean-stt-evaluation
 
-Azure 음성 인식 모델 8개 경로(배치 4, 스트리밍 4)를 한국어 대화체 음성으로 비교하는 작은 실험이다. 데이터는 KsponSpeech 평가 세트 두 분할의 전체 6,000 발화다.
+Azure 음성 인식 모델 10개 경로(배치 4, 스트리밍 6)를 한국어 대화체 음성으로 비교하는 작은 실험이다. 데이터는 KsponSpeech 평가 세트 두 분할의 전체 6,000 발화다.
 실험 계획은 [docs/redesign/README.md](docs/redesign/README.md)에, 경로 설정은 [configs/routes.yaml](configs/routes.yaml)에 있다.
-최신 결과(run `full`, 2026-12-09)는 [docs/results/2026-12-09-full.md](docs/results/2026-12-09-full.md)에 있다. 배치에서는 MAI-Transcribe-2.5, 스트리밍에서는 MAI-Transcribe-2-Streaming이 가장 정확했다. 앞선 2,000 발화 실행은 [docs/results/2026-12-07-main.md](docs/results/2026-12-07-main.md)에 있다.
+최신 결과(run `full`, 2026-12-18, 10개 경로)는 [docs/results/2026-12-18-full-10routes.md](docs/results/2026-12-18-full-10routes.md)에 있다.
+- 배치에서는 MAI-Transcribe-2.5가 가장 정확했다(sCER 6.07%, 기준 9.21%).
+- 스트리밍에서는 MAI-Transcribe-2-Streaming이 WebSocket(7.87%)과 Speech SDK(8.02%) 모두에서 가장 정확했다(기준 9.30%).
+- 2026-12-18에 추가한 Azure Transcribe Streaming(preview)은 10.23%로 기준보다 높았지만, 차이의 대부분은 간투사를 받아쓰지 않는 스타일 때문이다.
+- 다시 측정한 LLM Speech 스트리밍은 11.15%였다. 같은 엔진인 Azure Transcribe Streaming과의 차이(0.92 pp)는 언어 자동 감지 오류에서 나온다.
+
+8개 경로 결과(2026-12-09)는 [docs/results/2026-12-09-full.md](docs/results/2026-12-09-full.md)에, 앞선 2,000 발화 실행은 [docs/results/2026-12-07-main.md](docs/results/2026-12-07-main.md)에 있다.
 
 ```
 uv sync
