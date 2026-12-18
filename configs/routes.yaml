@@ -1,4 +1,4 @@
-# Eight routes in two tracks. ${VAR} values come from the environment or configs/endpoints.env.
+# Ten routes in two tracks (4 batch, 6 streaming). ${VAR} values come from the environment or configs/endpoints.env.
 # Auth is always an Entra ID token (scope https://cognitiveservices.azure.com/.default).
 # model / api / region / endpointing are labels for the report header. Concurrency is 4 unless set.
 # If a route stops working, delete it here and leave the reason and date in a comment.
@@ -56,6 +56,8 @@ routes:
   # ---------------- streaming track: 1x real time, 20 ms chunks, then silence ----------------
   # Speech SDK routes get 1.5 s of silence. Routes without server VAD get commit_after_silence_s of silence,
   # then a client commit and no more audio.
+  # speech_sdk routes: sdk_model sets SpeechConfig.model (a named Speech SDK model); language sets the locale
+  # (default ko-KR); post_refinement: true uses open-range language detection instead of a locale.
   s.azure:
     track: stream
     baseline: true
@@ -66,6 +68,8 @@ routes:
     endpoint: ${KSTT_SPEECH_KC_ENDPOINT}
     endpointing: service endpointing
 
+  # Microsoft moved LLM Speech streaming to Azure Transcribe Streaming in 11-2026, so this route was re-run
+  # on 2026-12-18 with the same settings. The 2026-12-07 rows are in runs/full/_old-1207/.
   s.llm-speech:
     track: stream
     adapter: speech_sdk
@@ -74,6 +78,28 @@ routes:
     region: ${KSTT_SPEECH_EUS_REGION}
     endpoint: ${KSTT_SPEECH_EUS_ENDPOINT}
     post_refinement: true          # no locale: the language cannot be forced in this mode
+    endpointing: service endpointing
+
+  s.azure-transcribe-streaming:
+    track: stream
+    adapter: speech_sdk
+    model: Azure Transcribe Streaming 11-2026 (public preview)
+    api: Speech SDK continuous recognition, model azure-transcribe-streaming, locale hint ko-KR
+    region: ${KSTT_SPEECH_EUS_REGION}
+    endpoint: ${KSTT_SPEECH_EUS_ENDPOINT}
+    sdk_model: azure-transcribe-streaming
+    language: ko-KR                # a hint that ranks Korean first; it does not restrict the language
+    endpointing: service endpointing
+
+  s.mai-sdk:
+    track: stream
+    adapter: speech_sdk
+    model: MAI-Transcribe-2-Streaming 2026-08-06 via Speech SDK (same model as s.mai-streaming)
+    api: Speech SDK continuous recognition, model mai-transcribe-2-streaming, locale ko-KR
+    region: ${KSTT_MAI_STREAM_REGION}
+    endpoint: ${KSTT_MAI_STREAM_SPEECH_ENDPOINT}
+    sdk_model: mai-transcribe-2-streaming
+    language: ko-KR
     endpointing: service endpointing
 
   s.mai-streaming:
