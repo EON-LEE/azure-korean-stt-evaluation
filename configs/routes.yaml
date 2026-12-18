@@ -1,0 +1,112 @@
+# Eight routes in two tracks. ${VAR} values come from the environment or configs/endpoints.env.
+# Auth is always an Entra ID token (scope https://cognitiveservices.azure.com/.default).
+# model / api / region / endpointing are labels for the report header. Concurrency is 4 unless set.
+# If a route stops working, delete it here and leave the reason and date in a comment.
+
+routes:
+  # ---------------- batch track: file in, text out ----------------
+  b.azure:
+    track: batch
+    baseline: true
+    adapter: fast
+    model: Azure Speech default model (ko-KR)
+    api: fast transcription 2025-10-15
+    region: ${KSTT_SPEECH_KC_REGION}
+    endpoint: ${KSTT_SPEECH_KC_ENDPOINT}
+    definition: {locales: [ko-KR], profanityFilterMode: None}
+
+  b.llm-speech:
+    track: batch
+    adapter: fast
+    model: LLM Speech (enhancedMode transcribe; service-managed version)
+    api: fast transcription 2025-10-15
+    region: ${KSTT_SPEECH_EUS_REGION}
+    endpoint: ${KSTT_SPEECH_EUS_ENDPOINT}
+    definition:
+      locales: [ko-KR]
+      profanityFilterMode: None
+      enhancedMode: {enabled: true, task: transcribe}
+
+  b.mai25:
+    track: batch
+    adapter: fast
+    model: MAI-Transcribe-2.5 (preview)
+    api: fast transcription 2025-10-15
+    region: ${KSTT_SPEECH_EUS_REGION}
+    endpoint: ${KSTT_SPEECH_EUS_ENDPOINT}
+    definition:
+      locales: [ko]
+      profanityFilterMode: None
+      enhancedMode: {enabled: true, model: MAI-Transcribe-2.5}
+
+  b.gpt-transcribe:
+    track: batch
+    adapter: aoai_file
+    model: gpt-transcribe 2026-07-28
+    api: Azure OpenAI deployments /audio/transcriptions 2025-04-01-preview
+    region: ${KSTT_AOAI_REGION}
+    endpoint: ${KSTT_AOAI_ENDPOINT}
+    # The v1 route (/openai/v1/audio/transcriptions, form model=<deployment>) answered 404 DeploymentNotFound
+    # on this resource on 2026-12-07 for every form tried; the deployments route works.
+    path: /openai/deployments/${KSTT_AOAI_GPT_TRANSCRIBE_DEPLOYMENT}/audio/transcriptions?api-version=2025-04-01-preview
+    form: {language: ko, response_format: json}
+    concurrency: 2
+    rpm: 8                         # 429s at full speed on the shared 10K TPM deployment (2026-12-07)
+
+  # ---------------- streaming track: 1x real time, 20 ms chunks, then silence ----------------
+  # Speech SDK routes get 1.5 s of silence. Routes without server VAD get commit_after_silence_s of silence,
+  # then a client commit and no more audio.
+  s.azure:
+    track: stream
+    baseline: true
+    adapter: speech_sdk
+    model: Azure Speech real-time default model (ko-KR)
+    api: Speech SDK continuous recognition
+    region: ${KSTT_SPEECH_KC_REGION}
+    endpoint: ${KSTT_SPEECH_KC_ENDPOINT}
+    endpointing: service endpointing
+
+  s.llm-speech:
+    track: stream
+    adapter: speech_sdk
+    model: LLM Speech streaming (multilingual post-stream refinement)
+    api: Speech SDK, PostProcessingOption=PostRefinement, open-range language detection
+    region: ${KSTT_SPEECH_EUS_REGION}
+    endpoint: ${KSTT_SPEECH_EUS_ENDPOINT}
+    post_refinement: true          # no locale: the language cannot be forced in this mode
+    endpointing: service endpointing
+
+  s.mai-streaming:
+    track: stream
+    adapter: realtime
+    model: MAI-Transcribe-2-Streaming 2026-08-06 (retirement listed 2026-12-04)
+    api: WebSocket /mai/v1/realtime
+    region: ${KSTT_MAI_STREAM_REGION}
+    endpoint: ${KSTT_MAI_STREAM_ENDPOINT}
+    path: /mai/v1/realtime?intent=transcription
+    rate: 16000
+    input:
+      transcription: {model: "${KSTT_MAI_STREAM_DEPLOYMENT}", language: ko}
+      turn_detection: null
+      noise_reduction: null
+    endpointing: client commit after 0.5 s silence
+    commit_after_silence_s: 0.5    # like a client VAD with a 500 ms silence timeout
+    concurrency: 2
+    rpm: 8                         # deployment capacity 9 requests/min; drop if a session is not one request
+
+  s.gpt-live:
+    track: stream
+    adapter: realtime
+    model: gpt-live-transcribe 2026-07-28
+    api: Azure OpenAI realtime transcription session /openai/v1/realtime
+    region: ${KSTT_AOAI_REGION}
+    endpoint: ${KSTT_AOAI_ENDPOINT}
+    path: /openai/v1/realtime?intent=transcription
+    rate: 24000
+    input:
+      transcription: {model: "${KSTT_AOAI_GPT_LIVE_DEPLOYMENT}", languages: [ko]}
+      turn_detection: null
+    endpointing: client commit after 0.5 s silence
+    commit_after_silence_s: 0.5    # like a client VAD with a 500 ms silence timeout
+    concurrency: 2
+    rpm: 9                         # deployment capacity 10 requests/min
